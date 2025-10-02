@@ -511,6 +511,8 @@ class BioGptForCausalLM(BioGptPreTrainedModel, GenerationMixin):
         output_hidden_states: Optional[bool] = None,
         return_dict: Optional[bool] = None,
         cache_position: Optional[torch.Tensor] = None,
+        # Limit logits to last K time steps during generation; 0 = full sequence
+        num_logits_to_keep: int = 0,
         **kwargs: Unpack[TransformersKwargs],
     ) -> Union[tuple, CausalLMOutputWithCrossAttentions]:
         r"""
@@ -518,7 +520,9 @@ class BioGptForCausalLM(BioGptPreTrainedModel, GenerationMixin):
             Labels for language modeling. Note that the labels **are shifted** inside the model, i.e. you can set
             `labels = input_ids` Indices are selected in `[-100, 0, ..., config.vocab_size]` All labels set to `-100`
             are ignored (masked), the loss is only computed for labels in `[0, ..., config.vocab_size]`
-        """
+        num_logits_to_keep (`int`, *optional*, defaults to `0`):
+            If > 0 (and `labels is None`), compute logits only for the last K time steps by slicing the sequence dimension before the output projection.
+            Default 0 preserves prior behavior."""
         return_dict = return_dict if return_dict is not None else self.config.use_return_dict
 
         outputs = self.biogpt(
@@ -536,7 +540,13 @@ class BioGptForCausalLM(BioGptPreTrainedModel, GenerationMixin):
         )
 
         sequence_output = outputs[0]
-        prediction_scores = self.output_projection(sequence_output)
+        # slice BEFORE projection only when generating (labels is None) and K > 0
+        if labels is None and isinstance(num_logits_to_keep, int) and num_logits_to_keep > 0:
+            # sequence_output: (batch, seq_len, hidden)
+            sequence_output_for_logits = sequence_output[:, -num_logits_to_keep:, :]
+            prediction_scores = self.output_projection(sequence_output_for_logits)
+        else:
+            prediction_scores = self.output_projection(sequence_output)  # KEEP as fallback
 
         lm_loss = None
         if labels is not None:
